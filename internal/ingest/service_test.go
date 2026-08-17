@@ -3,11 +3,11 @@ package ingest_test
 import (
 	"context"
 	"fmt"
+	"github.com/convin/webhook-ingest/internal/testutil"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
-
-	"github.com/convin/webhook-ingest/internal/testutil"
 )
 
 // eventJSON builds a well-formed call-completion payload.
@@ -31,6 +31,16 @@ func post(t *testing.T, url, body string) *http.Response {
 	}
 	t.Cleanup(func() { _ = resp.Body.Close() })
 	return resp
+}
+
+func postConcurrent(url, body string) (int, error) {
+	resp, err := http.Post(url, "application/json", strings.NewReader(body))
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+
+	return resp.StatusCode, nil
 }
 
 func TestWebhookStoresEventAndCall(t *testing.T) {
@@ -80,5 +90,64 @@ func TestDuplicateDeliveryIsIgnored(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("stored %d copies of %s, want 1", n, eventID)
+	}
+}
+
+func TestConcurrentDuplicateDelivery(t *testing.T) {
+	srv, st := testutil.NewServer(t)
+	eventID, callID, accountID := testutil.IDs(t, st)
+	ctx := context.Background()
+
+	body := eventJSON(eventID, callID, accountID)
+
+	const requests = 20
+
+	var wg sync.WaitGroup
+	wg.Add(requests)
+
+	for i := 0; i < requests; i++ {
+		go func() {
+			defer wg.Done()
+
+			status, err := postConcurrent(srv.URL+"/webhooks/calls", body)
+			if err != nil {
+				t.Errorf("post: %v", err)
+				return
+			}
+
+			if status != http.StatusOK {
+				t.Errorf("got %d, want 200", status)
+			}
+		}()
+	}
+
+	wg.Wait()
+
+	var eventCount int
+	err := st.Pool().QueryRow(
+		ctx,
+		`SELECT count(*) FROM events WHERE event_id = $1`,
+		eventID,
+	).Scan(&eventCount)
+	if err != nil {
+		t.Fatalf("count events: %v", err)
+	}
+
+	if eventCount != 1 {
+		t.Fatalf("stored %d copies of %s, want 1", eventCount, eventID)
+	}
+
+	var callCount int
+	err = st.Pool().QueryRow(
+		ctx,
+		`SELECT call_count FROM account_stats WHERE account_id = $1`,
+		accountID,
+	).Scan(&callCount)
+	if err != nil {
+		t.Fatalf("read account stats: %v", err)
+	}
+
+	if callCount != 1 {
+		t.Fatalf("account stats count = %d, want 1", callCount)
 	}
 }
