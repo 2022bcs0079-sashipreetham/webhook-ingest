@@ -44,10 +44,28 @@ func main() {
 		_ = rdb.Close()
 	}()
 
-	// Create the ingestion service.
+	statsCache := stats.NewCache()
+
+	durableStats, err := st.AllAccountStats(ctx)
+	if err != nil {
+		log.Error("load account stats", "err", err)
+		os.Exit(1)
+	}
+
+	cacheStats := make(map[string]stats.AccountStats, len(durableStats))
+	for accountID, durable := range durableStats {
+		cacheStats[accountID] = stats.AccountStats{
+			CallCount:        durable.CallCount,
+			TotalDurationSec: durable.TotalDurationSec,
+		}
+	}
+	statsCache.Load(cacheStats)
+
+	log.Info("loaded account stats", "accounts", len(cacheStats))
+
 	svc := ingest.New(
 		st,
-		stats.NewCache(),
+		statsCache,
 		rdb,
 		log,
 	)

@@ -177,3 +177,38 @@ func (s *Store) PendingRecordings(ctx context.Context) ([]PendingRecording, erro
 
 	return recordings, nil
 }
+
+// AllAccountStats returns all durable per-account aggregates.
+func (s *Store) AllAccountStats(ctx context.Context) (map[string]Stats, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT account_id, call_count, total_duration_sec
+		FROM account_stats
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	result := make(map[string]Stats)
+
+	for rows.Next() {
+		var accountID string
+		var st Stats
+
+		if err := rows.Scan(
+			&accountID,
+			&st.CallCount,
+			&st.TotalDurationSec,
+		); err != nil {
+			return nil, err
+		}
+
+		result[accountID] = st
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	return result, nil
+}

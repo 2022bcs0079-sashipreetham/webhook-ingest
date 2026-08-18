@@ -1,7 +1,3 @@
-// Package stats keeps a hot-path, in-memory view of per-account call totals.
-//
-// The durable copy of these numbers lives in Postgres; this cache exists so
-// the stats endpoint does not hit the database on every read.
 package stats
 
 import "sync"
@@ -23,6 +19,19 @@ func NewCache() *Cache {
 	return &Cache{m: make(map[string]*AccountStats)}
 }
 
+// Load replaces the cache contents with the supplied durable statistics.
+func (c *Cache) Load(accountStats map[string]AccountStats) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.m = make(map[string]*AccountStats, len(accountStats))
+
+	for accountID, s := range accountStats {
+		stats := s
+		c.m[accountID] = &stats
+	}
+}
+
 // Get returns a snapshot of an account's totals. Unknown accounts read as zero.
 func (c *Cache) Get(accountID string) AccountStats {
 	c.mu.RLock()
@@ -32,16 +41,21 @@ func (c *Cache) Get(accountID string) AccountStats {
 	if !ok {
 		return AccountStats{}
 	}
+
 	return *s
 }
 
 // Record folds one completed call into an account's running totals.
 func (c *Cache) Record(accountID string, durationSec int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	s, ok := c.m[accountID]
 	if !ok {
 		s = &AccountStats{}
 		c.m[accountID] = s
 	}
+
 	s.CallCount++
 	s.TotalDurationSec += int64(durationSec)
 }
