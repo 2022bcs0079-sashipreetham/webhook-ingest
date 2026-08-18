@@ -33,6 +33,12 @@ type Store struct {
 	pool *pgxpool.Pool
 }
 
+type PendingRecording struct {
+	CallID       string
+	AccountID    string
+	RecordingURL string
+}
+
 // New opens a connection pool bounded to maxConns.
 func New(ctx context.Context, dsn string, maxConns int32) (*Store, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
@@ -134,4 +140,40 @@ func (s *Store) AccountStats(ctx context.Context, accountID string) (Stats, erro
 		return Stats{}, err
 	}
 	return st, nil
+}
+
+func (s *Store) PendingRecordings(ctx context.Context) ([]PendingRecording, error) {
+	rows, err := s.pool.Query(ctx, `
+        SELECT call_id, account_id, recording_url
+        FROM calls
+        WHERE recording_url IS NOT NULL
+          AND recording_processed = FALSE
+        ORDER BY updated_at
+    `)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var recordings []PendingRecording
+
+	for rows.Next() {
+		var rec PendingRecording
+
+		if err := rows.Scan(
+			&rec.CallID,
+			&rec.AccountID,
+			&rec.RecordingURL,
+		); err != nil {
+			return nil, err
+		}
+
+		recordings = append(recordings, rec)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	return recordings, nil
 }

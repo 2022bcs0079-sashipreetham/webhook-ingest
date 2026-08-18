@@ -26,18 +26,31 @@ import (
 // nothing else.
 func IDs(t *testing.T, s *store.Store) (eventID, callID, accountID string) {
 	t.Helper()
+
 	base := strings.NewReplacer("/", "_", " ", "_").Replace(t.Name())
-	eventID, callID, accountID = "evt_"+base, "call_"+base, "acc_"+base
+
+	eventID = "evt_" + base
+	callID = "call_" + base
+	accountID = "acc_" + base
 
 	clean := func() {
 		ctx := context.Background()
-		for _, table := range []string{"events", "calls", "account_stats"} {
-			if _, err := s.Pool().Exec(ctx,
-				"DELETE FROM "+table+" WHERE account_id = $1", accountID); err != nil {
+
+		for _, table := range []string{
+			"events",
+			"calls",
+			"account_stats",
+		} {
+			if _, err := s.Pool().Exec(
+				ctx,
+				"DELETE FROM "+table+" WHERE account_id = $1",
+				accountID,
+			); err != nil {
 				t.Fatalf("clean %s: %v", table, err)
 			}
 		}
 	}
+
 	clean()
 	t.Cleanup(clean)
 
@@ -48,33 +61,98 @@ func IDs(t *testing.T, s *store.Store) (eventID, callID, accountID string) {
 // when the test finishes.
 func NewStore(t *testing.T) *store.Store {
 	t.Helper()
+
 	cfg := config.Load()
-	s, err := store.New(context.Background(), cfg.PostgresDSN, cfg.DBMaxConns)
+
+	s, err := store.New(
+		context.Background(),
+		cfg.PostgresDSN,
+		cfg.DBMaxConns,
+	)
 	if err != nil {
-		t.Fatalf("connect to postgres (is `docker compose up` running?): %v", err)
+		t.Fatalf(
+			"connect to postgres (is `docker compose up` running?): %v",
+			err,
+		)
 	}
+
 	t.Cleanup(s.Close)
+
 	return s
 }
 
 // NewServer starts an in-process HTTP server backed by the configured
-// Postgres and Redis, and returns it alongside the store for assertions.
+// Postgres and Redis.
+//
+// It also starts an application-owned RecordingWorker so that recording
+// processing continues independently of the HTTP request context.
 func NewServer(t *testing.T) (*httptest.Server, *store.Store) {
 	t.Helper()
+
 	cfg := config.Load()
 
+	// PostgreSQL
 	s := NewStore(t)
 
-	rdb, err := redisclient.New(context.Background(), cfg.RedisAddr)
+	// Redis
+	rdb, err := redisclient.New(
+		context.Background(),
+		cfg.RedisAddr,
+	)
 	if err != nil {
-		t.Fatalf("connect to redis (is `docker compose up` running?): %v", err)
+		t.Fatalf(
+			"connect to redis (is `docker compose up` running?): %v",
+			err,
+		)
 	}
-	t.Cleanup(func() { _ = rdb.Close() })
 
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	svc := ingest.New(s, stats.NewCache(), rdb, log)
+	t.Cleanup(func() {
+		_ = rdb.Close()
+	})
 
-	srv := httptest.NewServer(httpapi.NewRouter(svc, log))
+	// Logger
+	log := slog.New(
+		slog.NewTextHandler(io.Discard, nil),
+	)
+
+	// Ingest service
+	svc := ingest.New(
+		s,
+		stats.NewCache(),
+		rdb,
+		log,
+	)
+
+	// ------------------------------------------------------------
+	// Application-owned recording worker
+	// ------------------------------------------------------------
+
+	workerCtx, workerCancel := context.WithCancel(
+		context.Background(),
+	)
+
+	worker := ingest.NewRecordingWorker(
+		s,
+		log,
+	)
+
+	worker.Start(workerCtx)
+
+	// Stop the worker when the test finishes.
+	t.Cleanup(func() {
+		workerCancel()
+		worker.Wait()
+	})
+
+	// ------------------------------------------------------------
+	// HTTP server
+	// ------------------------------------------------------------
+
+	srv := httptest.NewServer(
+		httpapi.NewRouter(svc, log),
+	)
+
 	t.Cleanup(srv.Close)
+
 	return srv, s
 }

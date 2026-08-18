@@ -56,12 +56,12 @@ func (s *Service) Ingest(ctx context.Context, evt Event) error {
 	if err != nil {
 		return err
 	}
-	
+
 	if !inserted {
 		s.log.Info("duplicate delivery ignored", "event_id", evt.EventID)
 		return nil
 	}
-	
+
 	if err := s.store.UpsertCall(ctx, rec); err != nil {
 		return err
 	}
@@ -71,13 +71,6 @@ func (s *Service) Ingest(ctx context.Context, evt Event) error {
 	s.cache.Record(rec.AccountID, rec.DurationSec)
 
 	// Recordings are slow to fetch, so that part does not block the provider.
-	if rec.RecordingURL != "" {
-		go func() {
-			if err := s.processRecording(ctx, rec); err != nil {
-				// TODO: handle
-			}
-		}()
-	}
 
 	return nil
 }
